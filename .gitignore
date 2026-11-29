@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+
+# Données, journaux et entraînements (jamais sur GitHub)
+logs/
+runs/
+dataset/
+raw_images/
+canettes-didamind-*/
+
+# Poids de modèles (lourds, régénérables)
+*.pt
+*.onnx
+*.engine
+
+# Vidéos
+*.mp4
+*.avi
+
+# Divers
+.idea/
+.vscode/
+Claude outputs/
+.env

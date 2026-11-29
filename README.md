@@ -13,9 +13,16 @@ conveyor_detection/
 ├── analyzer.py           ← 🔍  Analyse des anomalies
 ├── alarm.py              ← 🚨  Simulation signal PLC
 ├── visualizer.py         ← 🖥️  Affichage OpenCV
-├── train.py              ← 🏋️  Entraînement du modèle
+├── can_counter.py        ← 🔢  Suivi + comptage des canettes
+├── beeper.py             ← 🔊  Bip sonore pendant l'alarme
+├── train.py              ← 🏋️  Entraînement générique (ancien)
+├── train_custom.py       ← 🏋️  Entraînement 4 classes (Roboflow v4)
+├── lancer_entrainement.bat ← ▶️  Lance train_custom.py (reprise auto)
 ├── capture_dataset.py    ← 📷  Capture images dataset
+├── report.py             ← 📈  Rapport de session (stats + graphiques)
+├── tests/                ← 🧪  Tests automatiques (pytest)
 ├── requirements.txt      ← 📦  Dépendances Python
+├── requirements-dev.txt  ← 🧪  + pytest (développement)
 └── logs/                 ← 📊  Logs CSV + images anomalies
 ```
 
@@ -56,13 +63,13 @@ Webcam
   ▼
 [3] Inférence YOLOv8    (detector.py)
   │  • Détection bounding boxes
-  │  • Classification 3 classes
+  │  • Classification 4 classes (normale, renversée, zone vide, écrasée)
   │  • Score de confiance
   ▼
 [4] Analyse anomalies   (analyzer.py)
-  │  • Canette renversée ?
-  │  • Zone vide > seuil ?
-  │  • Espacement anormal ?
+  │  • Canette renversée / écrasée ?
+  │  • Zone vide détectée ?
+  │  • Écart entre deux canettes > MAX_GAP_PX ?
   ▼
 [5] Décision            (alarm.py)
   │  • N frames consécutives avec anomalie ?
@@ -142,16 +149,19 @@ labelImg raw_images
 - Exporter dans dataset/labels/
 
 ### Étape 4 — Entraîner le modèle
+Double-cliquer sur `lancer_entrainement.bat` (lance `train_custom.py`).
+- Reprend tout seul après une coupure (`last.pt`)
+- Si le jeu de données Roboflow n'est pas encore présent, définir d'abord la clé API
+  (elle n'est plus écrite dans le code) :
 ```bash
-python train.py
+setx ROBOFLOW_API_KEY "votre_cle"
 ```
-→ Durée : ~30 min (CPU) / ~5 min (GPU)
-→ Le meilleur modèle est sauvegardé dans runs/
+→ Le meilleur modèle est sauvegardé dans `runs/detect/runs/didamind/canettes_v2/weights/best.pt`
 
 ### Étape 5 — Utiliser le modèle entraîné
 Dans `config.py`, modifier :
 ```python
-MODEL_PATH = "runs/didamind_canettes/train/weights/best.pt"
+MODEL_PATH = r"runs\detect\runs\didamind\canettes_v2\weights\best.pt"
 ```
 Puis relancer :
 ```bash
@@ -163,6 +173,78 @@ python main.py
 python main.py --source ma_video.mp4
 ```
 
+### Options de main.py
+| Option | Rôle |
+|---|---|
+| `--source 0` / `--source video.mp4` | Webcam (index) ou fichier vidéo |
+| `--model chemin.pt` | Autre modèle que `config.MODEL_PATH` |
+| `--conf 0.6` | Autre seuil de confiance que `config.CONFIDENCE_THRESH` |
+| `--headless` | Sans fenêtre (PC sans écran) — arrêt propre avec **Ctrl+C** |
+| `--save sortie.mp4` | Enregistre la vidéo annotée |
+| `--mute` | Pas de bip sonore |
+
+Exemple : `python main.py --source essai.mp4 --headless --save logs/essai_annote.mp4`
+
+Au chargement, le modèle fait 3 inférences « à vide » : la 1re vraie frame
+n'est donc pas comptée comme lente.
+
+---
+
+## 📈 Rapport de session (report.py)
+
+Chaque frame est enregistrée dans `logs/detection_log.csv` :
+
+| Colonne | Contenu |
+|---|---|
+| `timestamp` | Date + heure (ms) |
+| `session` | Identifiant de l'exécution (heure de démarrage) |
+| `frame` | Numéro de frame dans la session |
+| `alarm` | True / False |
+| `anomaly_types` | Types séparés par `\|` ou `NONE` |
+| `n_anomalies` / `n_objects` | Nombre d'anomalies / d'objets détectés |
+| `inference_ms` | Temps d'inférence YOLO seul |
+| `response_ms` | Temps de réponse total (détection + analyse) |
+
+Le fichier reste ouvert pendant la session. Un ancien journal avec d'autres
+colonnes est renommé automatiquement en `detection_log_archive_<date>.csv`.
+
+```bash
+python report.py            # toutes les sessions
+python report.py --last     # uniquement la dernière exécution
+```
+Produit `logs/report/report.txt` (frames, sessions, alarmes : nombre et durée
+moyenne, frames par type d'anomalie, temps de réponse moyenne / médiane / p95 /
+p99 / max, **verdict CDC** : conforme si ≥ 99 % des frames < `MAX_RESPONSE_MS`)
+et `logs/report/report.png` (temps de réponse par frame avec la ligne 250 ms
+et les périodes d'alarme, histogramme, anomalies par type).
+
+---
+
+## 🎯 Zone du convoyeur et sens de défilement
+
+Dans `config.py` :
+```python
+ROI = (0, 120, 640, 360)   # x1, y1, x2, y2 — None = image entière
+CONVEYOR_AXIS = "x"        # "x" = horizontal, "y" = convoyeur vertical dans l'image
+```
+Les détections dont le centre est hors de la ROI sont ignorées ; la ROI est
+dessinée sur la vidéo. Les écarts entre canettes sont mesurés le long de l'axe
+choisi.
+
+---
+
+## 🧪 Tests automatiques
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests -q
+```
+Couvre : chaque type d'anomalie, les écarts (axes x et y), l'alarme
+(déclenchement, plafond, levée après `ALARM_FRAMES` frames normales), le journal
+CSV, la limite d'images, la liaison série avec un faux port (débranchement,
+battement de coeur, reconnexion), la correspondance nom de classe → rôle,
+la ROI et `report.py`.
+
 ---
 
 ## ⚙️ Paramètres à ajuster (config.py)
@@ -170,8 +252,13 @@ python main.py --source ma_video.mp4
 | Paramètre | Défaut | Description |
 |---|---|---|
 | `CONFIDENCE_THRESH` | 0.50 | Baisser si manque de détections |
-| `MIN_DISTANCE_PX` | 80 | Adapter à l'échelle réelle de la caméra |
-| `ALARM_FRAMES` | 3 | Nb frames avant alarme (anti faux positifs) |
+| `MAX_GAP_PX` | 80 | Écart max entre deux canettes voisines — adapter à l'échelle de la caméra |
+| `ALARM_FRAMES` | 3 | Nb frames avant alarme, et nb de frames normales avant de la lever |
+| `ROI` | None | Zone du convoyeur (x1, y1, x2, y2) |
+| `CONVEYOR_AXIS` | "x" | Sens de défilement : "x" ou "y" |
+| `SIMULATE_PLC` | True | False = envoi réel sur le port série |
+| `PLC_HEARTBEAT_S` | 1.0 | Répétition de l'octet PLC (s), 0 = seulement sur changement |
+| `ANOMALY_IMG_INTERVAL_S` | 2.0 | Pendant une alarme : 1 image sauvée max toutes les N s |
 | `CAMERA_INDEX` | 0 | Changer si mauvaise webcam sélectionnée |
 
 ---
@@ -195,8 +282,12 @@ python train.py --export onnx --model best.pt      # Pour ONNX (Raspberry Pi)
 python train.py --export engine --model best.pt    # Pour TensorRT (Jetson Nano)
 ```
 
-2. Modifier `config.py` :
+2. Sortie PLC réelle — dans `config.py` :
    - `SIMULATE_PLC = False`
-   - Configurer `PLC_SERIAL_PORT`
+   - `PLC_SERIAL_PORT = "COM3"` (Windows) ou `"/dev/ttyUSB0"` (Linux), `PLC_BAUD_RATE`
 
-3. Décommenter le code port série dans `alarm.py`
+   Le programme envoie **1 octet** (pyserial) : `0x00` = normal, `0x01` = alarme,
+   à chaque changement d'état et toutes les `PLC_HEARTBEAT_S` secondes (le PLC peut
+   ainsi détecter l'arrêt du système). Si le port est absent ou débranché, le
+   programme ne plante pas : il repasse en simulation console et retente
+   l'ouverture toutes les `PLC_RETRY_S` secondes.

@@ -3,28 +3,48 @@
 # =============================================================
 """
 Lancement :
-    python main.py                     # webcam par défaut
-    python main.py --source video.mp4  # fichier vidéo test
-    python main.py --source 0          # webcam index 0
+    python main.py                       # webcam par défaut
+    python main.py --source video.mp4    # fichier vidéo test
+    python main.py --source 0            # webcam index 0
 
-Touches :
+Options :
+    --model chemin.pt   modèle à utiliser (défaut : config.MODEL_PATH)
+    --conf 0.6          seuil de confiance (défaut : config.CONFIDENCE_THRESH)
+    --headless          sans fenêtre (arrêt propre avec Ctrl+C)
+    --save sortie.mp4   enregistre la vidéo annotée
+    --mute              pas de bip sonore
+
+Touches (mode fenêtre) :
     q  → quitter
     p  → pause / reprendre
     s  → sauvegarder screenshot
-    r  → réinitialiser compteur d'alarmes
+    r  → réinitialiser l'alarme
+    c  → remettre à zéro le comptage des canettes
+    m  → couper / remettre le bip sonore
 """
 
 import argparse
 import time
 import os
+import sys
 import cv2
-import numpy as np
+
+# Console Windows : forcer l'UTF-8 pour les accents / emoji des print()
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
 
 import config
-from detector   import CanDetector
-from analyzer   import ConveyorAnalyzer
-from alarm      import AlarmSystem
-from visualizer import Visualizer
+from detector    import CanDetector
+from analyzer    import ConveyorAnalyzer
+from alarm       import AlarmSystem
+from visualizer  import Visualizer
+from can_counter import CanCounter
+from beeper      import Beeper
+
+WINDOW = "DIDAMIND - Detection Convoyeur"
 
 
 # ── Utilitaire FPS ────────────────────────────────────────────
@@ -43,106 +63,170 @@ class FPSCounter:
 
 
 # ── Pipeline principal ────────────────────────────────────────
-def run(source):
-    os.makedirs("logs/anomalies", exist_ok=True)
+def run(source, model_path=None, conf=None, headless=False,
+        save_path=None, mute=False):
+    os.makedirs(config.ANOMALY_IMG_DIR, exist_ok=True)
+
+    model_path = model_path or config.MODEL_PATH
+    conf       = config.CONFIDENCE_THRESH if conf is None else conf
 
     print("\n" + "="*55)
-    print("  DIDAMIND — Système de détection convoyeur v1.0")
+    print("  DIDAMIND — Système de détection convoyeur v1.1")
     print("="*55)
     print(f"  Source     : {source}")
-    print(f"  Modèle     : {config.MODEL_PATH}")
-    print(f"  Confiance  : {config.CONFIDENCE_THRESH:.0%}")
-    print(f"  Seuil dist : {config.MIN_DISTANCE_PX} px")
+    print(f"  Modèle     : {model_path}")
+    print(f"  Confiance  : {conf:.0%}")
+    print(f"  Écart max  : {config.MAX_GAP_PX} px  (axe {config.CONVEYOR_AXIS})")
+    print(f"  ROI        : {config.ROI if config.ROI else 'image entière'}")
+    print(f"  Mode       : {'sans fenêtre (Ctrl+C pour arrêter)' if headless else 'fenêtre'}")
+    if save_path:
+        print(f"  Vidéo      : {save_path}")
     print("="*55 + "\n")
-
-    # ── Initialisation des composants ─────────────────────────
-    detector   = CanDetector()
-    analyzer   = ConveyorAnalyzer()
-    alarm_sys  = AlarmSystem()
-    visualizer = Visualizer()
-    fps_ctr    = FPSCounter()
 
     # ── Ouverture source vidéo ─────────────────────────────────
     cap = cv2.VideoCapture(int(source) if str(source).isdigit() else source)
-
     if not cap.isOpened():
         print(f"[ERREUR] Impossible d'ouvrir la source : {source}")
         return
-
     cap.set(cv2.CAP_PROP_FRAME_WIDTH,  config.FRAME_WIDTH)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
     cap.set(cv2.CAP_PROP_FPS,          config.FRAME_FPS)
 
-    print("[Main] Démarrage de la boucle de détection…")
-    print("       Appuyez sur  q  pour quitter\n")
+    # ── Initialisation des composants ─────────────────────────
+    detector   = CanDetector(model_path, conf=conf)   # + inférence à vide
+    analyzer   = ConveyorAnalyzer()
+    alarm_sys  = AlarmSystem()
+    visualizer = Visualizer()
+    fps_ctr    = FPSCounter()
+    counter    = CanCounter()
+    beeper     = Beeper()
+    beeper.muted = mute
 
+    writer    = None
     paused    = False
     frame_idx = 0
+    counts    = counter.counts()
+    annotated = None
 
-    while True:
-        # ── Lecture frame ──────────────────────────────────────
-        if not paused:
-            ret, frame = cap.read()
-            if not ret:
-                print("[Main] Fin du flux vidéo.")
+    print("[Main] Démarrage de la boucle de détection…")
+    if not headless:
+        print("       q = quitter | p = pause | c = RAZ comptage | m = bip muet\n")
+
+    try:
+        while True:
+            if not paused:
+                # ── Lecture frame ──────────────────────────────
+                ret, frame = cap.read()
+                if not ret:
+                    print("[Main] Fin du flux vidéo.")
+                    break
+                frame_idx += 1
+
+                # ── Détection IA + analyse (= temps de réponse) ─
+                t_start = time.perf_counter()
+                detections, inference_ms = detector.detect(frame)
+                report = analyzer.analyze(detections)
+                response_ms = (time.perf_counter() - t_start) * 1000
+                fps = fps_ctr.tick()
+
+                # ── Alarme / PLC (log CSV + image) ─────────────
+                alarm_sys.trigger(report, inference_ms, frame,
+                                  frame_idx=frame_idx,
+                                  n_objects=len(detections),
+                                  response_ms=response_ms)
+
+                # ── Comptage des canettes + bip sonore ─────────
+                counts = counter.update(detections)
+                beeper.update(report["alarm"])
+
+                # ── Image annotée ──────────────────────────────
+                annotated = visualizer.draw(frame, detections, report,
+                                            response_ms, fps)
+                annotated = counter.draw(annotated, counts)
+                display   = annotated
+
+                # ── Enregistrement vidéo ───────────────────────
+                if save_path:
+                    if writer is None:
+                        writer = _open_writer(save_path, annotated, cap)
+                    writer.write(annotated)
+
+                # ── Console (toutes les 30 frames) ─────────────
+                if frame_idx % 30 == 0:
+                    print(f"[Frame {frame_idx:05d}] "
+                          f"FPS={fps:4.1f} | "
+                          f"Réponse={response_ms:5.1f}ms | "
+                          f"Objets={len(detections)} | "
+                          f"{counter.summary(counts)} | "
+                          f"{report['summary']}")
+            else:
+                # En pause : on n'analyse plus rien (pas de log, pas
+                # d'image d'anomalie, pas de bip), on fige la dernière image.
+                beeper.update(False)
+                display = annotated.copy()
+                cv2.putText(display, "PAUSE", (20, 80),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.2,
+                            (0, 200, 255), 2, cv2.LINE_AA)
+
+            if headless:
+                continue                     # pas de fenêtre ni de clavier
+
+            cv2.imshow(WINDOW, display)
+
+            # ── Gestion clavier ────────────────────────────────
+            key = cv2.waitKey(1) & 0xFF
+            if   key == ord("q"):
+                print("[Main] Arrêt demandé.")
                 break
-            frame_idx += 1
+            elif key == ord("p"):
+                paused = not paused
+                print("[Main] " + ("PAUSE" if paused else "REPRISE"))
+            elif key == ord("s"):
+                fname = f"logs/screenshot_{frame_idx:05d}.jpg"
+                cv2.imwrite(fname, annotated)
+                print(f"[Main] Screenshot sauvegardé → {fname}")
+            elif key == ord("r"):
+                analyzer.reset_alarm()
+                print("[Main] Alarme réinitialisée.")
+            elif key == ord("c"):
+                counter.reset()
+                counts = counter.counts()
+                print("[Main] Comptage des canettes remis à zéro.")
+            elif key == ord("m"):
+                beeper.muted = not beeper.muted
+                print("[Main] Bip " + ("COUPÉ" if beeper.muted else "ACTIVÉ"))
 
-        # ── Détection IA ───────────────────────────────────────
-        t_start = time.perf_counter()
-        detections, inference_ms = detector.detect(frame)
+    except KeyboardInterrupt:
+        print("\n[Main] Ctrl+C reçu — arrêt propre.")
 
-        # ── Analyse anomalies ──────────────────────────────────
-        report = analyzer.analyze(detections)
+    finally:
+        # ── Nettoyage ──────────────────────────────────────────
+        cap.release()
+        if writer is not None:
+            writer.release()
+            print(f"[Main] Vidéo annotée enregistrée → {save_path}")
+        if not headless:
+            cv2.destroyAllWindows()
+        alarm_sys.close()
+        print(f"\n[Main] Terminé — {frame_idx} frames traitées.")
+        print(f"[Main] Totaux : {counter.summary(counter.counts())}")
+        print(f"[Main] Logs disponibles dans : {config.LOG_FILE}")
+        print("[Main] Rapport de session : python report.py --last")
 
-        total_ms = (time.perf_counter() - t_start) * 1000
-        fps      = fps_ctr.tick()
 
-        # ── Alarme / PLC ───────────────────────────────────────
-        alarm_sys.trigger(report, inference_ms, frame)
-
-        # ── Affichage ──────────────────────────────────────────
-        annotated = visualizer.draw(frame, detections, report,
-                                    inference_ms, fps)
-
-        # Indicateur pause
-        if paused:
-            cv2.putText(annotated, "⏸  PAUSE", (20, 80),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1.2,
-                        (0, 200, 255), 2, cv2.LINE_AA)
-
-        cv2.imshow("DIDAMIND — Détection Convoyeur", annotated)
-
-        # ── Affichage console (toutes les 30 frames) ───────────
-        if frame_idx % 30 == 0:
-            print(f"[Frame {frame_idx:05d}] "
-                  f"FPS={fps:4.1f} | "
-                  f"Inférence={inference_ms:5.1f}ms | "
-                  f"Objets={len(detections)} | "
-                  f"{report['summary']}")
-
-        # ── Gestion clavier ────────────────────────────────────
-        key = cv2.waitKey(1) & 0xFF
-        if   key == ord("q"):
-            print("[Main] Arrêt demandé.")
-            break
-        elif key == ord("p"):
-            paused = not paused
-            print("[Main] " + ("PAUSE" if paused else "REPRISE"))
-        elif key == ord("s"):
-            fname = f"logs/screenshot_{frame_idx:05d}.jpg"
-            cv2.imwrite(fname, annotated)
-            print(f"[Main] Screenshot sauvegardé → {fname}")
-        elif key == ord("r"):
-            analyzer._alarm_counter = 0
-            print("[Main] Compteur alarme réinitialisé.")
-
-    # ── Nettoyage ──────────────────────────────────────────────
-    cap.release()
-    cv2.destroyAllWindows()
-    alarm_sys.close()
-    print(f"\n[Main] Terminé — {frame_idx} frames traitées.")
-    print(f"[Main] Logs disponibles dans : {config.LOG_FILE}")
+def _open_writer(path, frame, cap):
+    """Crée l'enregistreur vidéo à la taille de l'image annotée."""
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    if not fps or fps <= 1 or fps > 120:
+        fps = config.FRAME_FPS
+    h, w = frame.shape[:2]
+    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    if not writer.isOpened():
+        raise RuntimeError(f"Impossible de créer la vidéo : {path}")
+    return writer
 
 
 # ── Point d'entrée ─────────────────────────────────────────────
@@ -152,5 +236,23 @@ if __name__ == "__main__":
     parser.add_argument(
         "--source", default=str(config.CAMERA_INDEX),
         help="Index webcam (0) ou chemin fichier vidéo")
+    parser.add_argument(
+        "--model", default=None,
+        help="Chemin du modèle .pt (défaut : config.MODEL_PATH)")
+    parser.add_argument(
+        "--conf", type=float, default=None,
+        help="Seuil de confiance 0-1 (défaut : config.CONFIDENCE_THRESH)")
+    parser.add_argument(
+        "--headless", action="store_true",
+        help="Sans fenêtre d'affichage (arrêt avec Ctrl+C)")
+    parser.add_argument(
+        "--save", default=None, metavar="SORTIE.mp4",
+        help="Enregistre la vidéo annotée dans ce fichier")
+    parser.add_argument(
+        "--mute", action="store_true",
+        help="Désactive le bip sonore")
     args = parser.parse_args()
-    run(args.source)
+    if args.conf is not None and not 0 < args.conf < 1:
+        parser.error("--conf doit être entre 0 et 1")
+    run(args.source, model_path=args.model, conf=args.conf,
+        headless=args.headless, save_path=args.save, mute=args.mute)

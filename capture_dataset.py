@@ -9,6 +9,7 @@ Utilisation :
     python capture_dataset.py --class normale
     python capture_dataset.py --class renversee
     python capture_dataset.py --class vide
+    python capture_dataset.py --class ecrasee
 
 Touches :
     ESPACE  → capturer une image
@@ -25,6 +26,7 @@ CLASS_MAP = {
     "normale":    "canette_normale",
     "renversee":  "canette_renversee",
     "vide":       "zone_vide",
+    "ecrasee":    "canette_ecrasee",
 }
 
 
@@ -67,7 +69,7 @@ def capture(class_name: str, output_dir: str, camera_index: int = 0):
             cv2.rectangle(display, (0, 0), (frame.shape[1], frame.shape[0]),
                           (0, 255, 0), 8)
 
-        cv2.imshow("Capture Dataset — DIDAMIND", display)
+        cv2.imshow("Capture Dataset - DIDAMIND", display)
 
         key = cv2.waitKey(1) & 0xFF
         if key == ord("q"):
@@ -90,7 +92,7 @@ if __name__ == "__main__":
         description="Capture d'images pour dataset DIDAMIND")
     parser.add_argument(
         "--class", dest="cls", required=True,
-        choices=["normale", "renversee", "vide"],
+        choices=["normale", "renversee", "vide", "ecrasee"],
         help="Classe à capturer")
     parser.add_argument(
         "--output", default="raw_images",
