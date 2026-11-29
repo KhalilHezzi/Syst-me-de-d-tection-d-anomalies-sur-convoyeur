@@ -20,6 +20,8 @@ conveyor_detection/
 ├── lancer_entrainement.bat ← ▶️  Lance train_custom.py (reprise auto)
 ├── capture_dataset.py    ← 📷  Capture images dataset
 ├── report.py             ← 📈  Rapport de session (stats + graphiques)
+├── annotations.py        ← 🏷️  Jeu de données réel (touche d, format YOLO)
+├── evaluate.py           ← 🎯  Précision sur images réelles annotées (CDC 95 %)
 ├── tests/                ← 🧪  Tests automatiques (pytest)
 ├── requirements.txt      ← 📦  Dépendances Python
 ├── requirements-dev.txt  ← 🧪  + pytest (développement)
@@ -185,6 +187,10 @@ python main.py --source ma_video.mp4
 
 Exemple : `python main.py --source essai.mp4 --headless --save logs/essai_annote.mp4`
 
+Touches (mode fenêtre) : `q` quitter · `p` pause · `s` capture d'écran ·
+`d` image pour le jeu de données réel · `r` réinitialiser l'alarme ·
+`c` remettre le comptage à zéro · `m` couper le bip
+
 Au chargement, le modèle fait 3 inférences « à vide » : la 1re vraie frame
 n'est donc pas comptée comme lente.
 
@@ -257,6 +263,45 @@ Si des canettes ne sont toujours pas détectées :
 
 ---
 
+## 🎯 Précision sur images réelles (exigence CDC ≥ 95 %)
+
+Les 99 % obtenus à l'entraînement sont mesurés sur les images de test
+Roboflow, qui ne ressemblent pas à la vraie scène (une seule canette par
+image, autre éclairage). La précision exigée par le CDC (`MIN_ACCURACY`) se
+mesure sur des **photos réelles annotées** :
+
+1. **Installer la scène définitive** : lampe au-dessus du convoyeur, caméra
+   fixée à sa hauteur finale.
+2. **Photographier** : `python main.py`, disposer les canettes, puis touche
+   **`d`** (ou `p` pour figer l'image, puis `d`). L'image brute et les
+   boîtes proposées par le modèle sont enregistrées dans `dataset_reel/`
+   (`images/`, `labels/`, `data.yaml`). Viser ~150 images : plusieurs
+   canettes par image, tous les types d'anomalie, canettes qui se touchent ou
+   coupées par le bord, écarts, convoyeur vide.
+3. **Corriger dans Roboflow** : importer le dossier `dataset_reel/` dans le
+   projet, vérifier **chaque** boîte (corriger, supprimer, ajouter les
+   canettes oubliées).
+4. **Créer une version** : répartition train / valid / test (ex. 70/20/10),
+   prétraitement « Stretch to 640x640 » comme la v4, export **YOLOv8** à
+   dézipper dans le dossier du projet (ex. `canettes-didamind-5/`).
+5. **Évaluer** sur la partie test (images jamais vues à l'entraînement) :
+```bash
+python evaluate.py --data canettes-didamind-5 --split test
+```
+→ `logs/evaluation/evaluation.txt` : objets justes / faux / manqués,
+précision et rappel par classe, décision anomalie par image, erreurs les plus
+fréquentes et **verdict CDC** (précision ET rappel globaux ≥ 95 %) ;
+`details.csv` (une ligne par image) et `erreurs/` (vérité en blanc,
+détections en couleur).
+
+6. **Si NON CONFORME** : réentraîner avec cette version (images réelles dans
+   train), puis réévaluer sur la **même** partie test.
+
+⚠️ Évaluer les boîtes proposées **avant** correction donne ~100 % (le modèle
+se compare à lui-même) : ce chiffre ne prouve rien.
+
+---
+
 ## 🧪 Tests automatiques
 
 ```bash
@@ -268,7 +313,9 @@ Couvre : chaque type d'anomalie, les écarts (axes x et y), l'alarme
 CSV, la limite d'images, la liaison série avec un faux port (débranchement,
 battement de coeur, reconnexion), la correspondance nom de classe → rôle,
 la ROI, le prétraitement (éclaircissement, étirement carré avec un faux
-modèle) et `report.py`.
+modèle), `report.py`, le jeu de données réel (écriture / relecture YOLO,
+ordre des classes Roboflow) et `evaluate.py` (justes / fausses / manquées,
+verdict, export Roboflow avec `--split`).
 
 ---
 
@@ -286,6 +333,8 @@ modèle) et `report.py`.
 | `SIMULATE_PLC` | True | False = envoi réel sur le port série |
 | `PLC_HEARTBEAT_S` | 1.0 | Répétition de l'octet PLC (s), 0 = seulement sur changement |
 | `ANOMALY_IMG_INTERVAL_S` | 2.0 | Pendant une alarme : 1 image sauvée max toutes les N s |
+| `REAL_DATASET_DIR` | "dataset_reel" | Dossier des images enregistrées avec la touche `d` |
+| `MIN_ACCURACY` | 0.95 | Précision exigée par le CDC (verdict de `evaluate.py`) |
 | `CAMERA_INDEX` | 0 | Changer si mauvaise webcam sélectionnée |
 
 ---

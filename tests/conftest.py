@@ -16,6 +16,8 @@ def config_isolee(tmp_path, monkeypatch):
     """Chaque test écrit dans un dossier temporaire, jamais dans logs/."""
     monkeypatch.setattr(config, "LOG_FILE", str(tmp_path / "log.csv"))
     monkeypatch.setattr(config, "ANOMALY_IMG_DIR", str(tmp_path / "anomalies"))
+    monkeypatch.setattr(config, "REAL_DATASET_DIR", str(tmp_path / "dataset_reel"))
+    monkeypatch.setattr(config, "ROI", None)
     monkeypatch.setattr(config, "ALARM_FRAMES", 3)
     monkeypatch.setattr(config, "MAX_GAP_PX", 80)
     monkeypatch.setattr(config, "CONVEYOR_AXIS", "x")

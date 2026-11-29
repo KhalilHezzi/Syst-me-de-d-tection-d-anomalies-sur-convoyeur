@@ -69,6 +69,11 @@ SAVE_ANOMALY_IMG  = True           # Sauvegarder les frames d'anomalie
 ANOMALY_IMG_DIR   = "logs/anomalies"
 ANOMALY_IMG_INTERVAL_S = 2.0       # Pendant une alarme : 1 image max toutes les N s (0 = 1 seule par alarme)
 
+# ── Jeu de données réel (touche d de main.py) ─────────────────
+# Image brute de la caméra + boîtes proposées par le modèle (format YOLO),
+# à corriger dans Roboflow, puis utilisée pour evaluate.py et le réentraînement.
+REAL_DATASET_DIR  = "dataset_reel"
+
 # ── Simulation PLC ────────────────────────────────────────────
 SIMULATE_PLC      = True           # True = log console, False = port série réel
 PLC_SERIAL_PORT   = "COM3"         # Port série (Windows) ou "/dev/ttyUSB0" (Linux)

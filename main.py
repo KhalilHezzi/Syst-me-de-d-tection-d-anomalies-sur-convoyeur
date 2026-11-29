@@ -21,6 +21,8 @@ Touches (mode fenêtre) :
     r  → réinitialiser l'alarme
     c  → remettre à zéro le comptage des canettes
     m  → couper / remettre le bip sonore
+    d  → enregistrer l'image + les boîtes proposées (jeu de données réel,
+         config.REAL_DATASET_DIR) ; marche aussi en pause
 """
 
 import argparse
@@ -37,6 +39,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 import config
+import annotations
 from detector    import CanDetector
 from analyzer    import ConveyorAnalyzer
 from alarm       import AlarmSystem
@@ -111,16 +114,18 @@ def run(source, model_path=None, conf=None, headless=False,
     frame_idx = 0
     counts    = counter.counts()
     annotated = None
+    flash     = None        # (texte, fin d'affichage) après la touche d
 
     print("[Main] Démarrage de la boucle de détection…")
     if not headless:
-        print("       q = quitter | p = pause | c = RAZ comptage | m = bip muet\n")
+        print("       q = quitter | p = pause | s = capture | d = image dataset"
+              " | c = RAZ comptage | m = bip muet\n")
 
     try:
         while True:
             if not paused:
                 # ── Lecture frame ──────────────────────────────
-                ret, frame = cap.read()
+                ret, raw = cap.read()             # image brute de la caméra
                 if not ret:
                     print("[Main] Fin du flux vidéo.")
                     break
@@ -128,7 +133,7 @@ def run(source, model_path=None, conf=None, headless=False,
 
                 # ── Prétraitement + détection IA + analyse (= temps de réponse)
                 t_start = time.perf_counter()
-                frame = detector.prepare(frame)   # éclaircie comme l'entraînement
+                frame = detector.prepare(raw)     # éclaircie comme l'entraînement
                 detections, inference_ms = detector.detect(frame)
                 report = analyzer.analyze(detections)
                 response_ms = (time.perf_counter() - t_start) * 1000
@@ -176,6 +181,12 @@ def run(source, model_path=None, conf=None, headless=False,
             if headless:
                 continue                     # pas de fenêtre ni de clavier
 
+            if flash and time.perf_counter() < flash[1]:
+                display = display.copy()
+                cv2.putText(display, flash[0],
+                            (display.shape[1] - 260, display.shape[0] - 15),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7,
+                            (255, 255, 0), 2, cv2.LINE_AA)
             cv2.imshow(WINDOW, display)
 
             # ── Gestion clavier ────────────────────────────────
@@ -200,6 +211,14 @@ def run(source, model_path=None, conf=None, headless=False,
             elif key == ord("m"):
                 beeper.muted = not beeper.muted
                 print("[Main] Bip " + ("COUPÉ" if beeper.muted else "ACTIVÉ"))
+            elif key == ord("d") and annotated is not None:
+                # Image BRUTE (comme la caméra la donne) + boîtes du modèle
+                # à corriger ensuite dans Roboflow
+                path, n_boxes = annotations.save_sample(raw, detections)
+                n_total = annotations.count_samples()
+                flash = (f"DATASET +1 ({n_total})", time.perf_counter() + 1.0)
+                print(f"[Main] Image dataset → {path} ({n_boxes} boîte(s) "
+                      f"proposée(s), {n_total} image(s) au total)")
 
     except KeyboardInterrupt:
         print("\n[Main] Ctrl+C reçu — arrêt propre.")

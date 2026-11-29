@@ -10,6 +10,7 @@ logs/
 runs/
 dataset/
 raw_images/
+dataset_reel/
 canettes-didamind-*/
 
 # Poids de modèles (lourds, régénérables)
