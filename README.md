@@ -56,10 +56,10 @@ Webcam
 [1] Acquisition frame  (OpenCV)
   │
   ▼
-[2] Prétraitement       (automatique dans YOLOv8)
-  │  • Redimensionnement 640×640
-  │  • Normalisation pixels
-  │  • Augmentation contraste si besoin
+[2] Prétraitement       (detector.py — image comme à l'entraînement)
+  │  • Éclaircissement si l'image est trop sombre (TARGET_BRIGHTNESS)
+  │  • Étirement en 640×640 comme le jeu Roboflow (INFER_STRETCH)
+  │  • Normalisation pixels (YOLOv8)
   ▼
 [3] Inférence YOLOv8    (detector.py)
   │  • Détection bounding boxes
@@ -233,6 +233,30 @@ choisi.
 
 ---
 
+## 🔆 Prétraitement : l'image doit ressembler à l'entraînement
+
+Le modèle ne reconnaît bien que des images proches de celles du jeu
+d'entraînement. Or le jeu Roboflow v4 a été capturé en 1280×720, bien éclairé
+(luminosité moyenne ≈ 114/255), puis **étiré** en 640×640 par Roboflow. La
+webcam de `main.py` donne du 640×480, souvent beaucoup plus sombre (≈ 20/255
+lors du premier essai réel). Avant chaque inférence :
+
+```python
+TARGET_BRIGHTNESS = 110   # image trop sombre → éclaircie (gamma) ; None = désactivé
+INFER_STRETCH     = True  # image étirée en carré 640×640 comme à l'entraînement
+```
+
+Si des canettes ne sont toujours pas détectées :
+- **Éclairage** : éclairer la scène plutôt que compter sur la correction (moins de bruit).
+- **Hauteur de caméra** : la même que pendant la capture du jeu de données
+  (les canettes ne doivent pas paraître beaucoup plus grosses ou plus petites).
+- **Réentraîner avec des images réelles** : chaque image du jeu v4 ne contient
+  qu'**une seule** canette. Ajouter des photos de la vraie scène avec
+  plusieurs canettes (toutes annotées, même celles coupées par le bord) est la
+  correction durable.
+
+---
+
 ## 🧪 Tests automatiques
 
 ```bash
@@ -243,7 +267,8 @@ Couvre : chaque type d'anomalie, les écarts (axes x et y), l'alarme
 (déclenchement, plafond, levée après `ALARM_FRAMES` frames normales), le journal
 CSV, la limite d'images, la liaison série avec un faux port (débranchement,
 battement de coeur, reconnexion), la correspondance nom de classe → rôle,
-la ROI et `report.py`.
+la ROI, le prétraitement (éclaircissement, étirement carré avec un faux
+modèle) et `report.py`.
 
 ---
 
@@ -251,9 +276,11 @@ la ROI et `report.py`.
 
 | Paramètre | Défaut | Description |
 |---|---|---|
-| `CONFIDENCE_THRESH` | 0.50 | Baisser si manque de détections |
+| `CONFIDENCE_THRESH` | 0.40 | Baisser (ex. `--conf 0.35`) si des canettes manquent, monter si fausses détections |
 | `MAX_GAP_PX` | 80 | Écart max entre deux canettes voisines — adapter à l'échelle de la caméra |
 | `ALARM_FRAMES` | 3 | Nb frames avant alarme, et nb de frames normales avant de la lever |
+| `TARGET_BRIGHTNESS` | 110 | Luminosité visée pour une image trop sombre (None = pas de correction) |
+| `INFER_STRETCH` | True | Étire l'image en 640×640 comme le jeu Roboflow |
 | `ROI` | None | Zone du convoyeur (x1, y1, x2, y2) |
 | `CONVEYOR_AXIS` | "x" | Sens de défilement : "x" ou "y" |
 | `SIMULATE_PLC` | True | False = envoi réel sur le port série |
@@ -271,6 +298,18 @@ la ROI et `report.py`.
 | CPU + GPU NVIDIA (GTX/RTX) | 60+ fps | 5–15 ms |
 
 Objectif CDC (< 250 ms) ✅ facilement atteint même sur CPU.
+
+Mesuré en direct sur le PC du projet (webcam 640×480, 300 frames, **sur secteur**) :
+
+| Version | Réponse médiane | p99 | Frames < 250 ms |
+|---|---|---|---|
+| Sans prétraitement | 68 ms | 128 ms | 100 % |
+| Avec prétraitement (étirement 640×640 + éclaircissement) | 95 ms | 135 ms | 99,7 % |
+
+⚠️ **Mesurer sur secteur** : sur batterie presque vide, Windows bride le
+processeur et le temps de réponse est 2 à 3 fois plus long (médiane ≈ 240 ms
+mesurée à 2 % de batterie) — le verdict CDC échoue alors pour une raison
+qui n'a rien à voir avec le programme.
 
 ---
 

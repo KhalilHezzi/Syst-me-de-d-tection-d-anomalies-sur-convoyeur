@@ -78,6 +78,10 @@ def run(source, model_path=None, conf=None, headless=False,
     print(f"  Confiance  : {conf:.0%}")
     print(f"  Écart max  : {config.MAX_GAP_PX} px  (axe {config.CONVEYOR_AXIS})")
     print(f"  ROI        : {config.ROI if config.ROI else 'image entière'}")
+    etirement = (f"étirement {config.INFER_SIZE}x{config.INFER_SIZE}"
+                 if config.INFER_STRETCH else "sans étirement")
+    print(f"  Prétrait.  : {etirement} | luminosité cible "
+          f"{config.TARGET_BRIGHTNESS or 'désactivée'}")
     print(f"  Mode       : {'sans fenêtre (Ctrl+C pour arrêter)' if headless else 'fenêtre'}")
     if save_path:
         print(f"  Vidéo      : {save_path}")
@@ -122,8 +126,9 @@ def run(source, model_path=None, conf=None, headless=False,
                     break
                 frame_idx += 1
 
-                # ── Détection IA + analyse (= temps de réponse) ─
+                # ── Prétraitement + détection IA + analyse (= temps de réponse)
                 t_start = time.perf_counter()
+                frame = detector.prepare(frame)   # éclaircie comme l'entraînement
                 detections, inference_ms = detector.detect(frame)
                 report = analyzer.analyze(detections)
                 response_ms = (time.perf_counter() - t_start) * 1000

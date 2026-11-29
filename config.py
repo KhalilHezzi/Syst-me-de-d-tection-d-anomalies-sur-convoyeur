@@ -19,8 +19,21 @@ CONVEYOR_AXIS     = "x"
 # ── Modèle IA ─────────────────────────────────────────────────
 MODEL_PATH = r"C:\Users\LENOVO\Desktop\pfe\runs\detect\runs\didamind\canettes_v2\weights\best.pt"   # v2 : 4 classes (dont canette_ecrasee)
 # Ancien modèle 3 classes : r"...\runs\detect\runs\didamind\canettes_v1\weights\best.pt"
-CONFIDENCE_THRESH = 0.50           # Seuil de confiance minimum (50%)
+CONFIDENCE_THRESH = 0.40           # Seuil de confiance minimum (0.50 ratait des canettes réelles)
 IOU_THRESH        = 0.45           # Seuil IoU pour NMS
+
+# ── Prétraitement : l'image doit ressembler aux images d'entraînement ──
+# Le jeu Roboflow v4 a été capturé en 1280x720 puis ÉTIRÉ en 640x640 (sans
+# bandes noires) : chaque frame est donc aussi étirée en carré avant
+# l'inférence, sinon les canettes n'ont pas la même forme qu'à
+# l'entraînement et le modèle en rate. False = redimensionnement YOLO
+# standard (bandes noires), pour un modèle entraîné sans étirement.
+INFER_STRETCH     = True
+INFER_SIZE        = 640            # Taille d'entrée du modèle (px)
+# Les images d'entraînement sont bien éclairées (luminosité moyenne ≈ 114/255).
+# Une frame plus sombre est éclaircie (correction gamma) vers cette valeur ;
+# une frame déjà assez claire n'est pas modifiée. None = pas de correction.
+TARGET_BRIGHTNESS = 110
 
 CLASS_NAMES = {
     0: "canette_normale",

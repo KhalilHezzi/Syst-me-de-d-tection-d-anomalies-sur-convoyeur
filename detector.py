@@ -17,9 +17,17 @@ Identifiants de classes STABLES (utilisés par tout le programme) :
   2 = zone_vide       | 3 = canette_ecrasee
 
 Les détections dont le centre est hors de config.ROI sont ignorées.
+
+Prétraitement — l'image doit ressembler aux images d'entraînement :
+  prepare(frame) : éclaircit une image trop sombre (config.TARGET_BRIGHTNESS)
+  detect(frame)  : étire l'image en carré 640x640 comme Roboflow l'a fait
+                   pour le jeu d'entraînement (config.INFER_STRETCH), puis
+                   ramène les boîtes dans les coordonnées de la frame.
 """
 
+import math
 import time
+import cv2
 import numpy as np
 import config
 
@@ -77,19 +85,51 @@ def in_roi(center, roi) -> bool:
     return x1 <= cx <= x2 and y1 <= cy <= y2
 
 
+MIN_GAMMA = 0.3     # limite de l'éclaircissement : une image presque noire
+                    # n'est pas poussée au maximum (le bruit l'emporterait)
+
+
+def normalize_brightness(frame: np.ndarray, target) -> np.ndarray:
+    """
+    Éclaircit une image trop sombre (correction gamma) pour que sa
+    luminosité moyenne se rapproche de `target` (0-255).
+
+    Le gamma éclaircit surtout les zones sombres sans « brûler » les reflets
+    des canettes. Une image déjà assez claire est renvoyée telle quelle ;
+    target = None ou 0 : aucune correction.
+    """
+    if not target:
+        return frame
+    gray = frame if frame.ndim == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    mean = float(gray.mean())
+    if mean >= target:
+        return frame
+    mean  = max(mean, 1.0)
+    gamma = max(math.log(target / 255.0) / math.log(mean / 255.0), MIN_GAMMA)
+    lut   = (np.linspace(0.0, 1.0, 256) ** gamma * 255.0 + 0.5).astype(np.uint8)
+    return cv2.LUT(frame, lut)
+
+
 class CanDetector:
     """Détecteur de canettes basé sur YOLOv8."""
 
     def __init__(self, model_path: str = None, conf: float = None,
-                 roi=None, axis: str = None, warmup: bool = True):
-        from ultralytics import YOLO
-        model_path = model_path or config.MODEL_PATH
-        print(f"[Detector] Chargement du modèle : {model_path}")
-        self.model = YOLO(model_path)
+                 roi=None, axis: str = None, warmup: bool = True,
+                 stretch: bool = None, model=None):
+        if model is None:
+            from ultralytics import YOLO
+            model_path = model_path or config.MODEL_PATH
+            print(f"[Detector] Chargement du modèle : {model_path}")
+            model = YOLO(model_path)
+        self.model = model                  # (un faux modèle peut être fourni : tests)
         self.conf  = config.CONFIDENCE_THRESH if conf is None else conf
         self.iou   = config.IOU_THRESH
         self.roi   = roi if roi is not None else getattr(config, "ROI", None)
         self.axis  = (axis or getattr(config, "CONVEYOR_AXIS", "x")).lower()
+        self.stretch    = (getattr(config, "INFER_STRETCH", False)
+                           if stretch is None else stretch)
+        self.imgsz      = getattr(config, "INFER_SIZE", 640)
+        self.brightness = getattr(config, "TARGET_BRIGHTNESS", None)
 
         model_names = getattr(self.model, "names", None)
         self._id_map, self._labels, unknown = build_id_map(model_names)
@@ -117,9 +157,14 @@ class CanDetector:
               f"ROI {self.roi if self.roi else 'image entière'})")
 
     # ----------------------------------------------------------
+    def prepare(self, frame: np.ndarray) -> np.ndarray:
+        """Éclaircit la frame si elle est plus sombre que les images d'entraînement."""
+        return normalize_brightness(frame, self.brightness)
+
+    # ----------------------------------------------------------
     def detect(self, frame: np.ndarray) -> tuple[list[dict], float]:
         """
-        Effectue une inférence sur une frame.
+        Effectue une inférence sur une frame (déjà passée par prepare()).
 
         Returns
         -------
@@ -128,10 +173,20 @@ class CanDetector:
         """
         t0 = time.perf_counter()
 
+        h, w = frame.shape[:2]
+        if self.stretch:
+            # Même géométrie qu'à l'entraînement : image étirée en carré
+            src = cv2.resize(frame, (self.imgsz, self.imgsz),
+                             interpolation=cv2.INTER_LINEAR)
+            sx, sy = w / self.imgsz, h / self.imgsz
+        else:
+            src, sx, sy = frame, 1.0, 1.0
+
         results = self.model(
-            frame,
+            src,
             conf=self.conf,
             iou=self.iou,
+            imgsz=self.imgsz,
             verbose=False
         )
 
@@ -140,7 +195,10 @@ class CanDetector:
         detections = []
         for result in results:
             for box in result.boxes:
-                x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                bx1, by1, bx2, by2 = box.xyxy[0].tolist()
+                # Retour dans les coordonnées de la frame d'origine
+                x1, x2 = int(bx1 * sx), int(bx2 * sx)
+                y1, y2 = int(by1 * sy), int(by2 * sy)
                 cx = (x1 + x2) // 2
                 cy = (y1 + y2) // 2
                 if not in_roi((cx, cy), self.roi):
